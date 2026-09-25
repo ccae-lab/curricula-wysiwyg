@@ -5,6 +5,11 @@ import EditBadge from './EditBadge.jsx';
 
 /**
  * EditableImage – inline image editor (src + alt).
+ *
+ * mediaPicker (0.9.0, optional): a component the consuming site supplies to
+ * choose or upload a picture from its own media library. It receives
+ * onPick({ src, alt }) and renders inside the editor above the two fields.
+ * Without it the editor keeps the address and description fields alone.
  */
 
 export default function EditableImage({
@@ -13,6 +18,7 @@ export default function EditableImage({
   className = '',
   classNames = {},
   badgeClassNames,
+  mediaPicker: MediaPicker,
   ...rest
 }) {
   const { value, isEditing, canEdit, isDirty, setValue, drop, clear } = useEditableBlock(blockKey, fallback, 'image');
@@ -60,6 +66,15 @@ export default function EditableImage({
         border: '1px solid #a5b4fc', background: '#eef2ff', padding: 4, fontSize: 12,
       }}
     >
+      {MediaPicker ? (
+        <MediaPicker
+          onPick={(picked) => {
+            const next = { src: picked?.src || '', alt: picked?.alt || '' };
+            setValue(next);
+            setDraft(null);
+          }}
+        />
+      ) : null}
       <input
         value={draft.src || ''}
         onChange={(e) => setDraft((d) => ({ ...d, src: e.target.value }))}
