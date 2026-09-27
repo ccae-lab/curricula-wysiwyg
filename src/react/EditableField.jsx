@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { HelpCircle, Info } from 'lucide-react';
 import { useEditableBlock, useEditorTray } from './EditableContentProvider.jsx';
 import EditBadge from './EditBadge.jsx';
+import RichEditor from './RichEditor.jsx';
 import { ShortcodePrint, hasShortcode } from '../shortcodes/index.jsx';
 
 /**
@@ -40,6 +41,7 @@ import { ShortcodePrint, hasShortcode } from '../shortcodes/index.jsx';
  * @param {Object} [props.style]
  * @param {React.ReactNode} [props.renderDisplay]
  * @param {Object} [props.classNames]
+ * @param {boolean} [props.rich=true] - edit in place with the rich editor (0.10.0); false keeps the textarea
  */
 export default function EditableField({
   blockKey,
@@ -55,6 +57,7 @@ export default function EditableField({
   style,
   renderDisplay,
   classNames = {},
+  rich = true,
 }) {
   const providerMode = typeof blockKey === 'string' && blockKey.length > 0;
 
@@ -72,6 +75,7 @@ export default function EditableField({
         style={style}
         renderDisplay={renderDisplay}
         classNames={classNames}
+        rich={rich}
       />
     );
   }
@@ -89,6 +93,7 @@ export default function EditableField({
       style={style}
       renderDisplay={renderDisplay}
       classNames={classNames}
+      rich={rich}
     />
   );
 }
@@ -99,7 +104,7 @@ export default function EditableField({
 
 function ProviderBackedField({
   blockKey, fallback, multiline, help, toolbar, shortcodes,
-  as, className, style, renderDisplay, classNames,
+  as, className, style, renderDisplay, classNames, rich,
 }) {
   const { value, isEditing, canEdit, isDirty, setValue, drop, clear } =
     useEditableBlock(blockKey, fallback, 'text');
@@ -127,6 +132,7 @@ function ProviderBackedField({
       style={style}
       renderDisplay={renderDisplay}
       classNames={classNames}
+      rich={rich}
     />
   );
 }
@@ -137,7 +143,7 @@ function ProviderBackedField({
 
 function CallbackBackedField({
   value, onSave, multiline, help, toolbar, shortcodes,
-  as, className, style, renderDisplay, classNames,
+  as, className, style, renderDisplay, classNames, rich,
 }) {
   return (
     <FieldShell
@@ -158,6 +164,7 @@ function CallbackBackedField({
       style={style}
       renderDisplay={renderDisplay}
       classNames={classNames}
+      rich={rich}
     />
   );
 }
@@ -187,6 +194,7 @@ function FieldShell({
   style,
   renderDisplay,
   classNames,
+  rich = true,
 }) {
   const trayCtx = useEditorTray();
   const storageAdapter = trayCtx?.storageAdapter;
@@ -206,12 +214,18 @@ function FieldShell({
         data-editable-key={blockKey}
         style={classNames.wrapper ? undefined : { position: 'relative', ...style }}
       >
+        <div
+          onClick={isEditing && canEdit ? (e) => { if (e.target.closest('button')) return; e.preventDefault(); setDraft(displayValue); setEditorOpen(true); } : undefined}
+          style={isEditing && canEdit ? { cursor: 'text' } : undefined}
+          title={isEditing && canEdit ? 'Click to edit' : undefined}
+        >
         <DisplayContent
           value={displayValue}
           shortcodes={shortcodes}
           renderDisplay={renderDisplay}
           className={classNames.display || ''}
         />
+        </div>
         {isEditing && canEdit && (
           <div
             className={classNames.editHeader || ''}
@@ -262,6 +276,21 @@ function FieldShell({
     setEditorOpen(false);
     setActivePanel(null);
   };
+
+  if (rich) {
+    return (
+      <RichEditor
+        initial={draft}
+        inline={!multiline}
+        className={className}
+        style={style}
+        tools={toolbar}
+        storageAdapter={storageAdapter}
+        onCommit={(md) => { onCommit(md); setEditorOpen(false); setActivePanel(null); }}
+        onCancel={cancel}
+      />
+    );
+  }
 
   return (
     <div

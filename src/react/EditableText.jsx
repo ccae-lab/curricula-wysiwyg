@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Pencil } from 'lucide-react';
 import { useEditableBlock } from './EditableContentProvider.jsx';
 import EditBadge from './EditBadge.jsx';
+import RichEditor from './RichEditor.jsx';
 
 /**
  * EditableText: inline text editor with pencil affordance.
@@ -39,6 +40,7 @@ export default function EditableText({
   help,
   classNames = {},
   badgeClassNames,
+  rich = true,
   ...rest
 }) {
   const { value, isEditing, canEdit, isDirty, setValue, drop, clear } = useEditableBlock(blockKey, fallback, 'text');
@@ -80,9 +82,18 @@ export default function EditableText({
     ? { display: 'block', width: '100%', position: 'relative' }
     : (classNames.wrapper ? undefined : { display: 'inline-flex', alignItems: 'baseline', gap: 0, position: 'relative' });
 
-  const editor = draft === null ? (
+  const editor = draft !== null && rich ? (
+    <RichEditor
+      initial={draft}
+      inline={!asTextarea}
+      className={className}
+      placeholder={placeholder || 'Write here'}
+      onCommit={(md) => { if (md !== display) setValue(md); setDraft(null); }}
+      onCancel={() => setDraft(null)}
+    />
+  ) : draft === null ? (
     <>
-      <Tag className={className} {...rest}>{display}</Tag>
+      <Tag className={className} {...rest} onClick={(e) => { if (e.target.closest('a')) e.preventDefault(); setDraft(display); }} style={{ cursor: 'text', ...(rest.style || {}) }} title="Click to edit">{display}</Tag>
       <button
         type="button"
         onClick={() => setDraft(display)}

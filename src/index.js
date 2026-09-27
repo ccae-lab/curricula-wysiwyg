@@ -15,6 +15,7 @@ export { default as EditableLink } from './react/EditableLink.jsx';
 export { default as EditableImage } from './react/EditableImage.jsx';
 export { default as EditableJSON } from './react/EditableJSON.jsx';
 export { default as EditableField } from './react/EditableField.jsx';
+export { default as RichEditor } from './react/RichEditor.jsx';
 export { default as EditBadge } from './react/EditBadge.jsx';
 export { default as EditorTray } from './react/EditorTray.jsx';
 export { default as CommentsPanel } from './react/CommentsPanel.jsx';
