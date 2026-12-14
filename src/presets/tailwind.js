@@ -8,8 +8,8 @@
 export const badgeClassNames = {
   wrapper: 'inline-flex items-center gap-1 ml-1 align-baseline',
   dot: 'inline-block w-1.5 h-1.5 rounded-full align-middle',
-  resetButton: 'text-[10px] text-amber-700 hover:text-amber-900 inline-flex items-center gap-0.5',
-  clearButton: 'text-[10px] text-emerald-700 hover:text-red-700 inline-flex items-center gap-0.5',
+  resetButton: 'ml-2 min-h-[32px] text-[13px] text-amber-800 hover:text-amber-900 inline-flex items-center gap-0.5',
+  clearButton: 'ml-2 min-h-[32px] text-[13px] text-[#444444] hover:text-red-700 inline-flex items-center gap-0.5',
 };
 
 export const editableTextClassNames = {

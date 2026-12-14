@@ -43,7 +43,7 @@ export default function EditableText({
   rich = true,
   ...rest
 }) {
-  const { value, isEditing, canEdit, isDirty, setValue, drop, clear } = useEditableBlock(blockKey, fallback, 'text');
+  const { value, isEditing, canEdit, isDirty, setValue, drop, clear, hold, release } = useEditableBlock(blockKey, fallback, 'text');
   const [draft, setDraft] = useState(null);
   const hasOverride = value !== fallback;
 
@@ -88,12 +88,14 @@ export default function EditableText({
       inline={!asTextarea}
       className={className}
       placeholder={placeholder || 'Write here'}
-      onCommit={(md) => { if (md !== display) setValue(md); setDraft(null); }}
-      onCancel={() => setDraft(null)}
+      onDraft={hold}
+      commitLabel="Done"
+      onCommit={(md) => { if (md !== display) setValue(md); else release(); setDraft(null); }}
+      onCancel={() => { release(); setDraft(null); }}
     />
   ) : draft === null ? (
     <>
-      <Tag className={className} {...rest} onClick={(e) => { if (e.target.closest('a')) e.preventDefault(); setDraft(display); }} style={{ cursor: 'text', ...(rest.style || {}) }} title="Click to edit">{display}</Tag>
+      <Tag className={className} {...rest} onClick={(e) => { if (e.target.closest('a')) e.preventDefault(); setDraft(display); }} style={{ cursor: 'text', ...(rest.style || {}) }} title="Click to edit">{display || <span style={{ opacity: 0.6, fontWeight: 400 }}>{placeholder || 'Write here'}</span>}</Tag>
       <button
         type="button"
         onClick={() => setDraft(display)}

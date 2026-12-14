@@ -27,6 +27,11 @@ const defaults = {
   clearButton: '',
 };
 
+const ask = (question, then) => () => {
+  // eslint-disable-next-line no-alert
+  if (window.confirm(question)) then?.();
+};
+
 export default function EditBadge({ isDirty, hasOverride, onReset, onClear, classNames = {} }) {
   const cn = { ...defaults, ...classNames };
 
@@ -46,29 +51,29 @@ export default function EditBadge({ isDirty, hasOverride, onReset, onClear, clas
       {isDirty && (
         <button
           type="button"
-          onClick={onReset}
+          onClick={ask('Throw away the change you have not saved yet, and go back to the saved text?', onReset)}
           className={cn.resetButton}
           style={cn.resetButton ? undefined : {
-            fontSize: 10, color: '#b45309', background: 'none', border: 'none',
+            fontSize: 13, color: '#b45309', background: 'none', border: 'none',
             cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 2,
           }}
-          title="Drop unsaved edit"
+          title="Throw away the unsaved change"
         >
-          <RotateCcw style={{ width: 10, height: 10 }} /> reset
+          <RotateCcw style={{ width: 13, height: 13 }} /> undo change
         </button>
       )}
       {hasOverride && !isDirty && (
         <button
           type="button"
-          onClick={onClear}
+          onClick={ask('Delete the saved text of this passage from the page? Everyone loses it, and it cannot be undone.', onClear)}
           className={cn.clearButton}
           style={cn.clearButton ? undefined : {
-            fontSize: 10, color: '#047857', background: 'none', border: 'none',
+            fontSize: 13, color: '#047857', background: 'none', border: 'none',
             cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 2,
           }}
-          title="Remove override, restore fallback"
+          title="Delete the saved text of this passage"
         >
-          <Trash2 style={{ width: 10, height: 10 }} /> clear
+          <Trash2 style={{ width: 13, height: 13 }} /> delete saved text
         </button>
       )}
     </span>

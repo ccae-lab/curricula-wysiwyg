@@ -25,15 +25,40 @@ import {
  * tools: the site's own toolbar items ({ key, label, title, onClick(draft, setDraft), panel }), kept for
  *   what the rich editor does not do itself (a media library, a glossary or bibliography panel). Items
  *   the editor already does (bold, italic, list, link) are left out.
+ *
+ * 0.11.0, 14 December 2026, before ten students wrote their dossier pages with it:
+ * - a tool may bring TipTap extensions (extensions) and its own buttons (Controls), and its onClick and
+ *   panel receive the editor, so a table or a picture goes in at the cursor;
+ * - onDraft hears every pause in the writing, so the provider can hold text nobody has pressed Save on;
+ * - Cancel and Escape ask before they throw away changed text;
+ * - a link typed without https:// gets it; a Shift+Enter line break and a table survive reopening.
  */
 
 const NATIVE = new Set(['bold', 'italic', 'list', 'link']);
+
+// A picture stands on a line of its own. tiptap-markdown writes it as part of a line, so the paragraph after a picture
+// was run on to the end of it in the saved text.
+const BlockImage = Image.extend({
+  addStorage() {
+    return {
+      markdown: {
+        serialize(state, node) {
+          const { src, alt, title } = node.attrs;
+          state.write(`![${state.esc(alt || '')}](${String(src || '').replace(/[()]/g, '\\$&')}${title ? ` "${title.replace(/"/g, '\\"')}"` : ''})`);
+          state.closeBlock(node);
+        },
+        parse: {},
+      },
+    };
+  },
+});
 
 // A single line break between two ordinary lines was a paragraph break on display, so it becomes one
 // here. Lines of the same list, quote or code block stay together.
 const LIST = /^\s*([-*+]|\d+\.)\s/;
 const QUOTE = /^\s*>/;
-function toEditorMarkdown(md) {
+const TABLE = /^\s*\|/;
+export function toEditorMarkdown(md) {
   const lines = String(md ?? '').split('\n');
   let fence = false;
   return lines.map((l, i) => {
@@ -42,12 +67,22 @@ function toEditorMarkdown(md) {
     const n = lines[i + 1];
     const keep = fence || !l.trim() || !n.trim()
       || (LIST.test(l) && (LIST.test(n) || /^\s{2,}\S/.test(n)))
-      || (QUOTE.test(l) && QUOTE.test(n));
+      || (QUOTE.test(l) && QUOTE.test(n))
+      || (TABLE.test(l) && TABLE.test(n))
+      || /( {2}|\\)$/.test(l);
     return l + (keep ? '\n' : '\n\n');
   }).join('');
 }
 
-function Btn({ label, onClick, active, disabled, children }) {
+// An address typed without its scheme ("ucc.ie") would open as a path on this site.
+export function cleanHref(raw) {
+  const url = String(raw || '').trim();
+  if (!url || /^[a-z][a-z0-9+.-]*:/i.test(url) || /^[/#?]/.test(url)) return url;
+  if (/^[^\s@/]+@[^\s@/]+\.[a-z]{2,}$/i.test(url)) return `mailto:${url}`;
+  return `https://${url}`;
+}
+
+export function Btn({ label, onClick, active, disabled, children }) {
   return (
     <button
       type="button"
@@ -67,7 +102,8 @@ function Btn({ label, onClick, active, disabled, children }) {
   );
 }
 
-const STYLE = `.curricula-rich .ProseMirror ul{list-style:disc;margin:.5em 0 .5em 1.4em}
+const STYLE = `.curricula-rich .ProseMirror.ProseMirror{color:#101010}
+.curricula-rich .ProseMirror ul{list-style:disc;margin:.5em 0 .5em 1.4em}
 .curricula-rich .ProseMirror ol{list-style:decimal;margin:.5em 0 .5em 1.4em}
 .curricula-rich .ProseMirror li p{margin:0}
 .curricula-rich .ProseMirror p{margin:0 0 .75em}
@@ -80,6 +116,11 @@ const STYLE = `.curricula-rich .ProseMirror ul{list-style:disc;margin:.5em 0 .5e
 .curricula-rich .ProseMirror code{background:#f1f1f1;padding:0 3px;border-radius:3px}
 .curricula-rich .ProseMirror img{max-width:100%;height:auto;margin:.5em 0}
 .curricula-rich .ProseMirror hr{border:0;border-top:2px solid #101010;margin:1em 0}
+.curricula-rich .ProseMirror table{border-collapse:collapse;width:100%;margin:.75em 0;table-layout:fixed}
+.curricula-rich .ProseMirror th,.curricula-rich .ProseMirror td{border:1px solid #888;padding:6px 8px;text-align:left;vertical-align:top;min-width:3em;overflow-wrap:anywhere}
+.curricula-rich .ProseMirror th{background:#f1f1f1;font-weight:700}
+.curricula-rich .ProseMirror th p,.curricula-rich .ProseMirror td p{margin:0}
+.curricula-rich .ProseMirror .selectedCell{background:#e9e5fb}
 .curricula-rich .ProseMirror p.is-editor-empty:first-child::before{content:attr(data-placeholder);color:#888;float:left;height:0;pointer-events:none}`;
 
 const Sep = () => <span aria-hidden="true" style={{ width: 1, alignSelf: 'stretch', margin: '8px 4px', background: '#d4d4d4' }} />;
@@ -95,6 +136,8 @@ export default function RichEditor({
   tools = [],
   storageAdapter,
   uploadImage,
+  onDraft,
+  commitLabel = 'Save',
 }) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [href, setHref] = useState('');
@@ -102,6 +145,10 @@ export default function RichEditor({
   const fileRef = useRef(null);
   const commitRef = useRef(null);
   const cancelRef = useRef(null);
+  const draftRef = useRef(null);
+  const timerRef = useRef(null);
+  const openedRef = useRef(null);
+  draftRef.current = onDraft;
 
   const extensions = useMemo(() => [
     StarterKit.configure({
@@ -115,15 +162,29 @@ export default function RichEditor({
       underline: false,
       link: { openOnClick: false, autolink: true, HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' } },
     }),
-    ...(inline ? [] : [Image.configure({ inline: false })]),
+    ...(inline ? [] : [BlockImage.configure({ inline: false })]),
     Placeholder.configure({ placeholder }),
     Markdown.configure({ html: false, linkify: true, breaks: false, transformPastedText: true }),
-  ], [inline, placeholder]);
+    ...(inline ? [] : tools.flatMap((t) => t.extensions || [])),
+  ], [inline, placeholder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const editor = useEditor({
     extensions,
     content: toEditorMarkdown(initial),
     autofocus: 'end',
+    // The toolbar reads what stands at the cursor, so it has to be drawn again when the cursor moves. TipTap 3 stopped
+    // doing that by itself, and the buttons showed the state of an earlier place.
+    shouldRerenderOnTransaction: true,
+    onCreate: ({ editor: e }) => { openedRef.current = e.storage.markdown.getMarkdown(); },
+    onUpdate: ({ editor: e }) => {
+      if (!draftRef.current) return;
+      clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        if (e.isDestroyed) return;
+        const out = e.storage.markdown.getMarkdown();
+        draftRef.current?.(inline ? out.replace(/\n+/g, ' ').trim() : out);
+      }, 300);
+    },
     editorProps: {
       attributes: { class: className, style: 'outline: none; min-height: 1.5em;' },
       handleKeyDown: (_view, e) => {
@@ -141,8 +202,15 @@ export default function RichEditor({
     return inline ? out.replace(/\n+/g, ' ').trim() : out;
   };
   const setMd = (next) => editor?.commands.setContent(toEditorMarkdown(next));
-  commitRef.current = () => onCommit?.(md());
-  cancelRef.current = () => onCancel?.();
+  const changed = () => !!editor && openedRef.current !== null && editor.storage.markdown.getMarkdown() !== openedRef.current;
+  commitRef.current = () => { clearTimeout(timerRef.current); onCommit?.(md()); };
+  cancelRef.current = () => {
+    // eslint-disable-next-line no-alert
+    if (changed() && !window.confirm('Throw away what you have just written here? Press Cancel to keep writing.')) return;
+    clearTimeout(timerRef.current);
+    onCancel?.();
+  };
+  useEffect(() => () => clearTimeout(timerRef.current), []);
 
   useEffect(() => () => editor?.destroy(), [editor]);
   if (!editor) return null;
@@ -152,7 +220,7 @@ export default function RichEditor({
     setLinkOpen(true);
   };
   const applyLink = () => {
-    const url = href.trim();
+    const url = cleanHref(href);
     const chain = editor.chain().focus().extendMarkRange('link');
     if (!url || url === 'https://') chain.unsetLink().run();
     else if (editor.state.selection.empty && !editor.isActive('link')) {
@@ -177,10 +245,10 @@ export default function RichEditor({
   const c = () => editor.chain().focus();
 
   return (
-    <div style={{ border: '2px solid #2D1B82', borderRadius: 6, background: '#fff', ...style }}>
+    <div style={{ border: '2px solid #2D1B82', borderRadius: 6, background: '#fff', color: '#101010', textAlign: 'left', ...style }}>
       <div role="toolbar" aria-label="Formatting" style={{
         display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 2, padding: '2px 4px',
-        borderBottom: '1px solid #e6e6e6', position: 'sticky', top: 0, background: '#fff', zIndex: 5,
+        borderBottom: '1px solid #e6e6e6', position: 'sticky', top: 'var(--edit-bar-h, 0px)', background: '#fff', zIndex: 5,
       }}>
         {!inline && <>
           <Btn label="Paragraph" active={editor.isActive('paragraph')} onClick={() => c().setParagraph().run()}><Pilcrow size={18} /></Btn>
@@ -209,22 +277,22 @@ export default function RichEditor({
         <Btn label="Redo (Ctrl+Shift+Z)" disabled={!editor.can().redo()} onClick={() => c().redo().run()}><Redo2 size={18} /></Btn>
         <Btn label="Clear formatting" onClick={() => c().unsetAllMarks().clearNodes().run()}><RemoveFormatting size={18} /></Btn>
         {extra.length > 0 && <Sep />}
-        {extra.map((t) => (
+        {extra.map((t) => (t.Controls ? <t.Controls key={t.key} editor={editor} Btn={Btn} /> : (
           <button key={t.key} type="button" title={t.title || t.label}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               if (t.panel) setPanel(panel === t.key ? null : t.key);
-              else t.onClick?.(md(), setMd, { storageAdapter });
+              else t.onClick?.(md(), setMd, { storageAdapter, editor });
             }}
             style={{ minHeight: 44, padding: '0 12px', border: '1px solid #d4d4d4', borderRadius: 4, background: panel === t.key ? '#2D1B82' : '#fff', color: panel === t.key ? '#fff' : '#101010', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}
           >{panel === t.key ? 'Close' : t.label}</button>
-        ))}
+        )))}
         <span style={{ flex: 1 }} />
-        <Btn label="Cancel (Escape)" onClick={() => onCancel?.()}><X size={18} /></Btn>
+        <Btn label="Cancel (Escape)" onClick={() => cancelRef.current?.()}><X size={18} /></Btn>
         <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => commitRef.current?.()}
-          title="Save (Ctrl+Enter)"
+          title={`${commitLabel} (Ctrl+Enter)`}
           style={{ minHeight: 44, padding: '0 16px', display: 'inline-flex', alignItems: 'center', gap: 6, border: 'none', borderRadius: 4, background: '#101010', color: '#FAFAF7', fontWeight: 700, cursor: 'pointer' }}
-        ><Check size={16} /> Save</button>
+        ><Check size={16} /> {commitLabel}</button>
       </div>
 
       {linkOpen && (
@@ -241,7 +309,7 @@ export default function RichEditor({
       {panel && extra.map((t) => {
         if (t.key !== panel || !t.panel) return null;
         const Panel = t.panel;
-        return <div key={t.key} style={{ padding: 8, borderBottom: '1px solid #e6e6e6' }}><Panel draft={md()} setDraft={setMd} onClose={() => setPanel(null)} storageAdapter={storageAdapter} /></div>;
+        return <div key={t.key} style={{ padding: 8, borderBottom: '1px solid #e6e6e6' }}><Panel draft={md()} setDraft={setMd} onClose={() => setPanel(null)} storageAdapter={storageAdapter} editor={editor} /></div>;
       })}
 
       <style>{STYLE}</style>

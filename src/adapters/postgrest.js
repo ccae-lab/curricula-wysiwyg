@@ -47,18 +47,16 @@ export function createPostgRESTAdapter(config) {
       const params = new URLSearchParams();
       params.set('select', `${blockKeyColumn},block_type,value`);
       params.set(scopeColumn, `eq.${sv}`);
-      try {
-        const res = await fetch(`${REST_BASE}/${tableName}?${params}`, { headers: headers() });
-        if (!res.ok) return {};
-        const rows = await res.json();
-        const out = {};
-        for (const r of rows) {
-          out[r[blockKeyColumn]] = { type: r.block_type, value: r.value };
-        }
-        return out;
-      } catch {
-        return {};
+      // A read that fails throws (0.11.0). Returned as an empty page it invited a writer to fill passages that were
+      // already written.
+      const res = await fetch(`${REST_BASE}/${tableName}?${params}`, { headers: headers() });
+      if (!res.ok) throw new Error(`The saved text could not be read (${res.status}).`);
+      const rows = await res.json();
+      const out = {};
+      for (const r of rows) {
+        out[r[blockKeyColumn]] = { type: r.block_type, value: r.value };
       }
+      return out;
     },
 
     async upsertBlocks(scope, editorEmail, blocks) {

@@ -26,6 +26,21 @@ const EditableContentContext = createContext(null);
 
 const STALE_MS = 5 * 60 * 1000; // 5 minutes
 
+// Text nobody has saved yet is held in this tab (sessionStorage) until it is saved or thrown away, so a reload, the
+// back button or a followed link costs a writer nothing (0.11.0, 14 December 2026). It goes when the tab closes.
+function readStash(key) {
+  try { return (key && JSON.parse(sessionStorage.getItem(key))) || {}; } catch { return {}; }
+}
+function writeStash(key, blockKey, entry) {
+  if (!key) return;
+  try {
+    const all = readStash(key);
+    if (entry) all[blockKey] = entry; else delete all[blockKey];
+    if (Object.keys(all).length) sessionStorage.setItem(key, JSON.stringify(all)); else sessionStorage.removeItem(key);
+  } catch { /* a full or blocked store leaves the tab as it was */ }
+}
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
 export function EditableContentProvider({
   scope,
   scopeLabel,
@@ -40,6 +55,12 @@ export function EditableContentProvider({
   const [dirty, setDirty] = useState({});
   const [lastError, setLastError] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [openDrafts, setOpenDrafts] = useState([]);
+  const [conflicts, setConflicts] = useState([]);
+  const [restoredCount, setRestoredCount] = useState(0);
+  const [editorEpoch, setEditorEpoch] = useState(0);
+  const draftsRef = useRef({});
+  const restoredRef = useRef(null);
   const fetchedAtRef = useRef(0);
   const scopeKeyRef = useRef(null);
 
@@ -92,6 +113,11 @@ export function EditableContentProvider({
       scopeKeyRef.current = scopeKey;
       setDirty({});
       setLastError(null);
+      setConflicts([]);
+      setRestoredCount(0);
+      setOpenDrafts([]);
+      draftsRef.current = {};
+      restoredRef.current = null;
     }
 
     let cancelled = false;
@@ -104,7 +130,10 @@ export function EditableContentProvider({
           fetchedAtRef.current = Date.now();
         }
       } catch {
-        if (!cancelled) setSaved({});
+        if (!cancelled) {
+          setSaved({});
+          setLastError('The saved text of this page could not be read. Reload the page before you write.');
+        }
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -131,27 +160,90 @@ export function EditableContentProvider({
   const user = authAdapter.getUser();
   const canEdit = !!(user && authAdapter.canEdit());
 
+  const who = user?.id || user?.email;
+  const stashKey = who ? `wysiwyg:${scopeKey}:${who}` : null;
+
+  // Bring back what this tab was holding for this person on this page.
+  useEffect(() => {
+    if (!stashKey || !canEdit || isLoading || restoredRef.current === stashKey) return;
+    restoredRef.current = stashKey;
+    const held = Object.fromEntries(Object.entries(readStash(stashKey)).filter(([k, e]) => !same(e?.value, saved[k]?.value)));
+    const n = Object.keys(held).length;
+    if (!n) return;
+    setDirty((d) => ({ ...held, ...d }));
+    setRestoredCount(n);
+  }, [stashKey, canEdit, isLoading, saved]);
+
+  // An editor still open counts as unsaved work.
+  const holdDraft = useCallback((key, type, value) => {
+    const entry = { type, value };
+    draftsRef.current[key] = entry;
+    setOpenDrafts((k) => (k.includes(key) ? k : [...k, key]));
+    writeStash(stashKey, key, entry);
+  }, [stashKey]);
+
+  const forgetDraft = useCallback((key) => {
+    delete draftsRef.current[key];
+    setOpenDrafts((k) => (k.includes(key) ? k.filter((x) => x !== key) : k));
+  }, []);
+
+  const pendingCount = useMemo(() => new Set([...Object.keys(dirty), ...openDrafts]).size, [dirty, openDrafts]);
+
+  useEffect(() => {
+    if (!pendingCount) return undefined;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [pendingCount]);
+
   const saveAll = useCallback(async () => {
-    if (Object.keys(dirty).length === 0) return;
+    const mine = { ...dirty, ...draftsRef.current };
+    if (Object.keys(mine).length === 0) return;
     setIsSaving(true);
     setLastError(null);
     try {
-      await persistenceAdapter.upsertBlocks(scope, user?.email, dirty);
-      // Merge dirty into saved
-      setSaved((prev) => {
-        const next = { ...prev };
-        for (const [key, entry] of Object.entries(dirty)) {
-          next[key] = entry;
-        }
-        return next;
-      });
-      setDirty({});
+      // Two people can hold the same page open. A passage somebody else saved after this one was opened is left alone,
+      // and the writer is asked which text to keep.
+      const now = await persistenceAdapter.fetchBlocks(scope);
+      const clash = Object.keys(mine).filter((k) => now?.[k]
+        && !same(now[k].value, saved[k]?.value) && !same(now[k].value, mine[k].value));
+      const send = Object.fromEntries(Object.entries(mine).filter(([k]) => !clash.includes(k)));
+      if (Object.keys(send).length) await persistenceAdapter.upsertBlocks(scope, user?.email, send);
+      setSaved((prev) => ({ ...prev, ...send }));
+      for (const [k, entry] of Object.entries(send)) {
+        if (draftsRef.current[k] === entry) forgetDraft(k);
+        if (!draftsRef.current[k]) writeStash(stashKey, k, null);
+      }
+      // What was written while the save was on its way stays unsaved.
+      setDirty((d) => Object.fromEntries(Object.entries(d).filter(([k, e]) => !(k in send) || (dirty[k] !== e))));
+      setConflicts(clash.map((k) => ({ key: k, theirs: now[k] })));
     } catch (err) {
       setLastError(err.message || String(err));
     } finally {
       setIsSaving(false);
     }
-  }, [dirty, scope, user?.email, persistenceAdapter]);
+  }, [dirty, saved, scope, user?.email, persistenceAdapter, stashKey, forgetDraft]);
+
+  // keep 'both' puts the writer's text under the other person's; keep 'mine' replaces it. Either way nothing is
+  // published until the next save.
+  const resolveConflicts = useCallback((keep) => {
+    const mine = { ...dirty, ...draftsRef.current };
+    const next = {};
+    const base = {};
+    for (const { key, theirs } of conflicts) {
+      const m = mine[key];
+      if (!m) continue;
+      base[key] = theirs;
+      const texts = typeof m.value === 'string' && typeof theirs.value === 'string';
+      next[key] = keep === 'both' && texts ? { ...m, value: `${theirs.value.trimEnd()}\n\n${m.value}` } : m;
+      forgetDraft(key);
+      writeStash(stashKey, key, next[key]);
+    }
+    setSaved((s) => ({ ...s, ...base }));
+    setDirty((d) => ({ ...d, ...next }));
+    setConflicts([]);
+    setEditorEpoch((n) => n + 1);
+  }, [conflicts, dirty, stashKey, forgetDraft]);
 
   const clearOverride = useCallback(async (key) => {
     try {
@@ -160,6 +252,7 @@ export function EditableContentProvider({
         const { [key]: _gone, ...rest } = prev;
         return rest;
       });
+      writeStash(stashKey, key, null);
       // Also drop from dirty if staged
       setDirty((d) => {
         const { [key]: _gone, ...rest } = d;
@@ -168,7 +261,7 @@ export function EditableContentProvider({
     } catch (err) {
       setLastError(err.message || String(err));
     }
-  }, [scope, persistenceAdapter]);
+  }, [scope, persistenceAdapter, stashKey]);
 
   const value = useMemo(() => ({
     scope,
@@ -180,7 +273,12 @@ export function EditableContentProvider({
     saved,
     dirty,
     lastError,
-    dirtyCount: Object.keys(dirty).length,
+    dirtyCount: pendingCount,
+    openDrafts,
+    conflicts,
+    resolveConflicts,
+    restoredCount,
+    editorEpoch,
     storageAdapter: storageAdapter || null,
 
     registerBlock,
@@ -188,10 +286,20 @@ export function EditableContentProvider({
     registeredCount: registeredBlocks.length,
 
     stageBlock: (key, type, value) => {
-      setDirty((d) => ({ ...d, [key]: { type, value } }));
+      const entry = { type, value };
+      forgetDraft(key);
+      setDirty((d) => ({ ...d, [key]: entry }));
+      writeStash(stashKey, key, entry);
+    },
+    holdDraft,
+    releaseDraft: (key) => {
+      forgetDraft(key);
+      writeStash(stashKey, key, dirty[key] || null);
     },
 
     dropStaged: (key) => {
+      forgetDraft(key);
+      writeStash(stashKey, key, null);
       setDirty((d) => {
         const { [key]: _gone, ...rest } = d;
         return rest;
@@ -201,7 +309,8 @@ export function EditableContentProvider({
     clearOverride,
     saveAll,
     isSaving,
-  }), [scope, scopeLabel, canEdit, isEditing, isLoading, saved, dirty, lastError, isSaving, storageAdapter, saveAll, clearOverride, registerBlock, registeredBlocks]);
+  }), [scope, scopeLabel, canEdit, isEditing, isLoading, saved, dirty, lastError, isSaving, storageAdapter, saveAll, clearOverride, registerBlock, registeredBlocks,
+    pendingCount, openDrafts, conflicts, resolveConflicts, restoredCount, editorEpoch, holdDraft, forgetDraft, stashKey]);
 
   return (
     <EditableContentContext.Provider value={value}>
@@ -261,7 +370,17 @@ export function useEditableBlock(blockKey, fallback, type = 'text') {
     ctx.clearOverride(blockKey);
   }, [ctx, blockKey]);
 
-  return { ...read, setValue, drop, clear };
+  const hold = useCallback((next) => {
+    if (!ctx || !blockKey) return;
+    ctx.holdDraft(blockKey, type, next);
+  }, [ctx, blockKey, type]);
+
+  const release = useCallback(() => {
+    if (!ctx || !blockKey) return;
+    ctx.releaseDraft(blockKey);
+  }, [ctx, blockKey]);
+
+  return { ...read, setValue, drop, clear, hold, release };
 }
 
 /**

@@ -106,7 +106,7 @@ function ProviderBackedField({
   blockKey, fallback, multiline, help, toolbar, shortcodes,
   as, className, style, renderDisplay, classNames, rich,
 }) {
-  const { value, isEditing, canEdit, isDirty, setValue, drop, clear } =
+  const { value, isEditing, canEdit, isDirty, setValue, drop, clear, hold, release } =
     useEditableBlock(blockKey, fallback, 'text');
   const hasOverride = value !== fallback;
 
@@ -121,6 +121,8 @@ function ProviderBackedField({
       onReset={drop}
       onClear={clear}
       onCommit={(draft) => setValue(draft)}
+      onDraft={hold}
+      onRelease={release}
       commitLabel="SAVE"
       commitTitle="Stage this edit. Use Save all in the tray to publish."
       help={help}
@@ -183,6 +185,8 @@ function FieldShell({
   onReset,
   onClear,
   onCommit,
+  onDraft,
+  onRelease,
   commitLabel,
   commitTitle,
   help,
@@ -205,6 +209,10 @@ function FieldShell({
   const textRef = useRef(null);
 
   useEffect(() => { setDraft(displayValue); }, [displayValue]);
+
+  // When two people's versions of a passage are put together, an open editor holds the older one: close it.
+  const epoch = trayCtx?.editorEpoch || 0;
+  useEffect(() => { if (epoch) setEditorOpen(false); }, [epoch]);
 
   // Display mode (not in edit-mode, or user doesn't have canEdit)
   if (!isEditing || !canEdit || !editorOpen) {
@@ -237,12 +245,12 @@ function FieldShell({
               title={help ? `${help} – click to edit` : 'Edit this block'}
               className={classNames.editButton || ''}
               style={classNames.editButton ? undefined : {
-                background: '#4338ca', border: 'none', borderRadius: 3,
-                padding: '4px 12px', color: '#fff', fontFamily: 'monospace',
-                fontSize: 9, cursor: 'pointer', letterSpacing: '0.08em',
+                background: '#2D1B82', border: 'none', borderRadius: 4, minHeight: 44,
+                padding: '0 16px', color: '#fff', fontWeight: 700,
+                fontSize: 15, cursor: 'pointer',
               }}
             >
-              EDIT
+              {String(displayValue || '').trim() ? 'Edit' : 'Write'}
             </button>
             {help && (
               <span
@@ -273,6 +281,7 @@ function FieldShell({
 
   const cancel = () => {
     setDraft(displayValue);
+    onRelease?.();
     setEditorOpen(false);
     setActivePanel(null);
   };
@@ -287,6 +296,8 @@ function FieldShell({
         tools={toolbar}
         storageAdapter={storageAdapter}
         onCommit={(md) => { onCommit(md); setEditorOpen(false); setActivePanel(null); }}
+        onDraft={onDraft}
+        commitLabel={onDraft ? 'Done' : 'Save'}
         onCancel={cancel}
       />
     );
